@@ -291,9 +291,12 @@ Logs: `journalctl -u weather-dashboard -f`, or
 Off-Pi backups live on a Mac on the same network. `launchd/` holds a
 launchd agent for that Mac: `com.weatherlogger.backup` runs `backup.sh`
 at the top of every hour (once on wake, if the Mac was asleep), pulling a
-snapshot into `dashboard/backups/`. Those snapshots are also what the
-dashboard reads when you run it locally for development (`npm start` in
-`dashboard/`).
+snapshot into `dashboard/backups/`. It keeps the 24 newest plus the
+newest from each of the last 14 days, so a problem in `sensors.db` that
+takes a while to notice still leaves a good copy from before it (set by
+`KEEP_HOURLY` and `KEEP_DAILY` at the top of `backup.sh`). Those
+snapshots are also what the dashboard reads when you run it locally for
+development (`npm start` in `dashboard/`).
 
 The job needs SSH to `pi-logger` that works with nobody there to type a
 passphrase. The Mac's key (`~/.ssh/id_ed25519`) has one, so it has to be
