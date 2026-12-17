@@ -327,25 +327,40 @@ On both the Mac and the Pi, npm is configured so that:
 - no package version published less than 7 days ago gets installed
   (`min-release-age=7`). Malicious releases tend to get caught and pulled
   within days.
-- no package's install scripts (`preinstall`, `install`, `postinstall`)
-  run unless the package is approved in `allowScripts` in `package.json`;
-  any other package that has one fails the install
-  (`strict-allow-scripts=true`). Approve or deny a package with
-  `npm install-scripts approve` / `npm install-scripts deny`.
+- no package's install scripts run at all (`ignore-scripts=true`): not the
+  ones a package declares (`preinstall`, `install`, `postinstall`), and
+  not the `node-gyp rebuild` build npm runs by itself for any package
+  that ships C++ build files (`binding.gyp`).
 
 ```
 min-release-age=7
 strict-allow-scripts=true
+ignore-scripts=true
+```
+
+`strict-allow-scripts` alone isn't enough. It's meant to fail any install
+that needs an install script not approved in `allowScripts` in
+`package.json`, and it does catch declared scripts, but not npm's implicit
+`node-gyp` builds: as of npm 11.21, npm ran `better-sqlite3`'s build with
+no approval and only warned afterwards. `ignore-scripts` is checked right
+before any script runs, so it catches both. `strict-allow-scripts` stays on
+as a second layer, and `allowScripts` is now just a record of what's been
+reviewed. To run a package's scripts deliberately, after reviewing them:
+
+```bash
+npm rebuild <pkg> --ignore-scripts=false
 ```
 
 On the Mac these live in `~/.npmrc`; on the Pi, in npm's global config,
-`/usr/etc/npmrc`, so they also apply under `sudo`. Both settings need npm
-11.19 or newer: older versions don't recognize them and silently install
-anything, scripts included. Node on the Mac is installed only through nvm
-(Node 24, npm 11.21), and on the Pi from NodeSource (same versions).
+`/usr/etc/npmrc`, so they also apply under `sudo`. `min-release-age` and
+`strict-allow-scripts` need npm 11.19 or newer: older versions don't
+recognize them and silently ignore them. Node on the Mac is installed only
+through nvm (Node 24, npm 11.21), and on the Pi from NodeSource (same
+versions).
 
-Nothing in the dashboard's runtime dependencies has an install script:
-`better-sqlite3` ships prebuilt binaries for each platform inside the
-package. So deploys to the Pi run no scripts. When dependencies change,
-check the lockfile for new `"hasInstallScript": true` entries before
-installing.
+Nothing in this project needs its install scripts. `better-sqlite3`
+ships prebuilt binaries for each platform inside the package and loads
+those, so skipping its build changes nothing, on either machine.
+`npm install-scripts ls` lists which installed packages have install
+scripts, implicit builds included; the lockfile's `"hasInstallScript"`
+flags miss the implicit ones.
