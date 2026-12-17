@@ -1,0 +1,11 @@
+[Unit]
+Description=Snapshot sensors.db for the weather dashboard
+
+[Service]
+Type=oneshot
+User=pi-logger
+WorkingDirectory=/home/pi-logger/weather
+ExecStart=/home/pi-logger/weather/dashboard_snapshot.sh
+# Stay out of the logger's way while copying.
+Nice=10
+IOSchedulingClass=idle

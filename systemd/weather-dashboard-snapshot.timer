@@ -1,0 +1,12 @@
+[Unit]
+Description=Snapshot sensors.db for the weather dashboard every hour
+
+[Timer]
+OnBootSec=1min
+# Half past, so it doesn't overlap the Mac's backup.sh, which runs its
+# own VACUUM INTO on the Pi at the top of the hour.
+OnCalendar=*:30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

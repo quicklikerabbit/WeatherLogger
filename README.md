@@ -221,30 +221,75 @@ EC side). If you edit either `.service` file, re-copy it to
 `/etc/systemd/system/` and run `sudo systemctl daemon-reload` before the
 change takes effect.
 
-## Dashboard host (Mac)
+## Dashboard (Pi)
 
-The dashboard and its backups live on a Mac on the same network as the Pi,
-not on the Pi itself. `launchd/` holds two launchd agents for that Mac:
+The dashboard (API and client, one Node server) runs on the Pi as
+`weather-dashboard.service`, on port 4000 to the whole network:
+`http://pi-logger.local:4000`.
 
-- `com.weatherlogger.backup` runs `backup.sh` at the top of every hour
-  (once on wake, if the Mac was asleep). Needs passwordless SSH to
-  `pi-logger`.
-- `com.weatherlogger.dashboard` serves the built dashboard (API and client)
-  on port 4000 to the whole network: `http://<mac-name>.local:4000`. It
-  starts at login and restarts if it exits.
+It never reads the live `sensors.db`. `weather-dashboard-snapshot.timer`
+runs `dashboard_snapshot.sh` every hour at half past (and a minute after
+boot), which copies `sensors.db` with `VACUUM INTO` into
+`~/weather/dashboard/backups/`, keeping the two newest. The server reads
+the newest snapshot there and picks up a new one on its next request, so
+the dashboard is at most an hour behind. It's offset from the Mac's
+hourly `backup.sh`, which takes its own copy on the Pi at the top of the
+hour. To change how often, edit `OnCalendar=` in the `.timer` file.
 
-The plists are templates. `launchd/install.sh` fills in this repo's path,
-the current `node`, and the log directory, then installs and starts both
-agents. One-time setup (re-run `install.sh` after switching node versions):
+The Pi only gets the built output. `deploy_dashboard.sh` builds the client
+and server on this machine, rsyncs `dist/` plus the server's package files
+to the Pi, runs `npm ci --omit=dev` there (installing `better-sqlite3`
+for the Pi's own platform), and restarts the service:
 
 ```bash
-(cd dashboard/client && npm run build) && (cd dashboard/server && npm run build)
+./deploy_dashboard.sh
+```
+
+One-time setup on the Pi. It needs Node 22+ for `better-sqlite3`, which is
+newer than Debian's own `nodejs` package, so Node comes from NodeSource's
+apt repo (`/etc/apt/sources.list.d/nodesource.list`, pinned in
+`/etc/apt/preferences.d/nodejs`). npm's global config, `/usr/etc/npmrc`,
+holds the same install rules as the Mac (needs npm 11.19 or newer; older
+versions silently ignore both settings):
+
+```
+min-release-age=7
+strict-allow-scripts=true
+```
+
+So no package version under 7 days old gets installed, and install scripts
+only run for packages approved in `allowScripts` in `package.json`; any
+other package with an install script fails the install. After that, run
+`sync.sh` (for the script and unit files) and `deploy_dashboard.sh` once,
+then:
+
+```bash
+ssh pi-logger
+sudo cp ~/weather/systemd/weather-dashboard.service ~/weather/systemd/weather-dashboard-snapshot.service ~/weather/systemd/weather-dashboard-snapshot.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now weather-dashboard-snapshot.timer weather-dashboard
+```
+
+Logs: `journalctl -u weather-dashboard -f`, or
+`journalctl -u weather-dashboard-snapshot` for the snapshots.
+
+## Backups (Mac)
+
+Off-Pi backups live on a Mac on the same network. `launchd/` holds a
+launchd agent for that Mac: `com.weatherlogger.backup` runs `backup.sh`
+at the top of every hour (once on wake, if the Mac was asleep), pulling a
+snapshot into `dashboard/backups/`. It needs passwordless SSH to
+`pi-logger`. Those snapshots are also what the dashboard reads when you
+run it locally for development (`npm start` in `dashboard/`).
+
+The plist is a template. `launchd/install.sh` fills in this repo's path
+and the log directory, then installs and starts the agent. One-time setup:
+
+```bash
 ./launchd/install.sh
 ```
 
-After pulling dashboard changes, rebuild both, then restart the server with
-`launchctl kickstart -k gui/$(id -u)/com.weatherlogger.dashboard`. Logs are
-in `~/Library/Logs/WeatherLogger/`.
+Logs are in `~/Library/Logs/WeatherLogger/`.
 
 ## Future work
 

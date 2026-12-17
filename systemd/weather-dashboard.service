@@ -1,0 +1,19 @@
+[Unit]
+Description=Weather dashboard (API + web client) on port 4000
+After=network-online.target weather-logger.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi-logger
+WorkingDirectory=/home/pi-logger/weather/dashboard/server
+Environment=NODE_ENV=production
+Environment=PORT=4000
+# Reads the newest snapshot in ../backups (the default), written by
+# weather-dashboard-snapshot.timer, never the live sensors.db.
+ExecStart=/usr/bin/node dist/index.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
