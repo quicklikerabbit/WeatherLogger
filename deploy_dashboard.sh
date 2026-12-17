@@ -6,8 +6,9 @@ cd "$(dirname "$0")"
 # ~/weather/dashboard/ on the Pi: the built server and client, plus the
 # server's package files so its dependencies can be installed there.
 # Building on the Pi would mean installing the whole Vite/TypeScript
-# toolchain on it; node_modules isn't copied either, since better-sqlite3
-# is a native module that has to be installed for the Pi's own platform.
+# toolchain on it. node_modules isn't copied either: the Mac's includes
+# dev dependencies, and npm ci on the Pi installs exactly the lockfile's
+# runtime dependencies, under the Pi's own npm rules (see README).
 
 REMOTE_HOST="pi-logger"
 

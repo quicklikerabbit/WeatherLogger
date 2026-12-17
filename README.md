@@ -1,8 +1,10 @@
 # WeatherLogger
 
 A small MQTT-based data logger for a home weather station running on a
-Raspberry Pi. Sensors (or, for now, a fake publisher) publish readings
-over MQTT; a logger process subscribes and writes them into SQLite.
+Raspberry Pi. Sensors (an Ecowitt gateway and its sensors, Environment
+Canada's public data, and a fake publisher for testing) publish readings
+over MQTT; a logger process subscribes and writes them into SQLite, and a
+web dashboard on the Pi charts them.
 
 ## How it fits together
 
@@ -13,14 +15,13 @@ over MQTT; a logger process subscribes and writes them into SQLite.
 - **`fake_publisher.py`** — simulates a few sensors (temperature, humidity,
   pressure, wind speed, PM2.5/PM10) with drifting values, for testing the
   logger without real hardware. Can run on any machine on the same network
-  as the Pi (see `BROKER_HOST` below) — real sensor hardware isn't wired up
-  yet.
+  as the Pi (see `BROKER_HOST` below). The dashboard hides its `fake-*`
+  devices.
 - **`ec_publisher.py`** — polls Environment Canada's MSC Datamart hourly
   for Victoria's current conditions, forecast, and Air Quality Health
   Index, and republishes them as device `ec-victoria`. Real, externally-sourced
-  data (as opposed to the fake publisher's simulated values) that also
-  builds baseline history for the city before real hardware exists to
-  compare it against.
+  data (as opposed to the fake publisher's simulated values) that gives a
+  city-wide baseline to compare the local Ecowitt sensors against.
 - **`ecowitt_publisher.py`** — bridges the Ecowitt GW3000B gateway onto
   the topic scheme. The gateway publishes its own uploads to
   `ecowitt/<MAC>` on the Pi's broker (configured in its web UI under
@@ -36,7 +37,16 @@ over MQTT; a logger process subscribes and writes them into SQLite.
   `deployments` tables).
 - **`timeutils.py`** — the shared `utc_now_iso()` timestamp helper every
   publisher and the logger use, so they agree on one string form.
-- **`sync.sh`** — rsyncs the project to the Pi (see Deploying below).
+- **`dashboard/`** — the web dashboard: an Express API (`server/`) and a
+  React client (`client/`), served together by one Node process on the Pi.
+  It reads hourly snapshots of `sensors.db` (taken by
+  `dashboard_snapshot.sh`), never the live database. See
+  [Dashboard (Pi)](#dashboard-pi).
+- **`backup.sh`** — pulls an hourly snapshot of `sensors.db` off the Pi to
+  a Mac. See [Backups (Mac)](#backups-mac).
+- **`sync.sh`** — rsyncs the Python side of the project to the Pi, and
+  **`deploy_dashboard.sh`** builds and ships the dashboard (see Deploying
+  below).
 
 Readings are deduplicated on `(device_id, metric, recorded_at)` via a
 unique index, since the logger uses QoS 1 with a persistent MQTT session
@@ -181,8 +191,10 @@ python tests/integration_check.py
 ## Deploying
 
 To push the project to the Pi, run `sync.sh`. It rsyncs the working tree
-(minus `.git` and anything gitignored) to `~/weather/` on a host named
-`pi-logger` in your SSH config:
+(minus `.git`, `tests/`, `dashboard/` and anything gitignored) to
+`~/weather/` on a host named `pi-logger` in your SSH config. The dashboard
+is deployed separately, with `deploy_dashboard.sh` (see
+[Dashboard (Pi)](#dashboard-pi)):
 
 ```bash
 ./sync.sh
@@ -217,7 +229,7 @@ sudo systemctl enable --now weather-logger weather-ec-publisher weather-ecowitt-
 
 Check status/logs with `systemctl status weather-logger` or
 `journalctl -u weather-logger -f` (swap in `weather-ec-publisher` or `weather-ecowitt-bridge` for the
-EC side). If you edit either `.service` file, re-copy it to
+EC side). If you edit any unit file in `systemd/`, re-copy it to
 `/etc/systemd/system/` and run `sudo systemctl daemon-reload` before the
 change takes effect.
 
@@ -236,35 +248,36 @@ the dashboard is at most an hour behind. It's offset from the Mac's
 hourly `backup.sh`, which takes its own copy on the Pi at the top of the
 hour. To change how often, edit `OnCalendar=` in the `.timer` file.
 
-The Pi only gets the built output. `deploy_dashboard.sh` builds the client
-and server on this machine, rsyncs `dist/` plus the server's package files
-to the Pi, runs `npm ci --omit=dev` there (installing `better-sqlite3`
-for the Pi's own platform), and restarts the service:
+The Pi only gets the built output, so it never needs the TypeScript/Vite
+toolchain. `deploy_dashboard.sh` builds the client and server on the Mac,
+rsyncs each `dist/` plus the server's package files to the Pi, runs
+`npm ci --omit=dev` there (runtime dependencies only, under the Pi's
+[npm install rules](#npm-install-rules)), and restarts the service:
 
 ```bash
 ./deploy_dashboard.sh
 ```
 
-One-time setup on the Pi. It needs Node 22+ for `better-sqlite3`, which is
-newer than Debian's own `nodejs` package, so Node comes from NodeSource's
-apt repo (`/etc/apt/sources.list.d/nodesource.list`, pinned in
-`/etc/apt/preferences.d/nodejs`). npm's global config, `/usr/etc/npmrc`,
-holds the same install rules as the Mac (needs npm 11.19 or newer; older
-versions silently ignore both settings):
+### One-time setup on the Pi
 
-```
-min-release-age=7
-strict-allow-scripts=true
-```
-
-So no package version under 7 days old gets installed, and install scripts
-only run for packages approved in `allowScripts` in `package.json`; any
-other package with an install script fails the install. After that, run
-`sync.sh` (for the script and unit files) and `deploy_dashboard.sh` once,
-then:
+The dashboard needs Node 22 or newer (for `better-sqlite3`), newer than
+Debian's own `nodejs` package, so Node comes from NodeSource's apt repo,
+pinned so Debian's older package never wins:
 
 ```bash
 ssh pi-logger
+curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/nodesource.gpg
+echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list
+printf "Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n" | sudo tee /etc/apt/preferences.d/nodejs
+sudo apt-get update && sudo apt-get install nodejs
+```
+
+Then set up the [npm install rules](#npm-install-rules) in
+`/usr/etc/npmrc` before the first deploy. From the Mac, run `sync.sh` (for
+the snapshot script and unit files) and `deploy_dashboard.sh` once, then
+on the Pi:
+
+```bash
 sudo cp ~/weather/systemd/weather-dashboard.service ~/weather/systemd/weather-dashboard-snapshot.service ~/weather/systemd/weather-dashboard-snapshot.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now weather-dashboard-snapshot.timer weather-dashboard
@@ -278,9 +291,25 @@ Logs: `journalctl -u weather-dashboard -f`, or
 Off-Pi backups live on a Mac on the same network. `launchd/` holds a
 launchd agent for that Mac: `com.weatherlogger.backup` runs `backup.sh`
 at the top of every hour (once on wake, if the Mac was asleep), pulling a
-snapshot into `dashboard/backups/`. It needs passwordless SSH to
-`pi-logger`. Those snapshots are also what the dashboard reads when you
-run it locally for development (`npm start` in `dashboard/`).
+snapshot into `dashboard/backups/`. Those snapshots are also what the
+dashboard reads when you run it locally for development (`npm start` in
+`dashboard/`).
+
+The job needs SSH to `pi-logger` that works with nobody there to type a
+passphrase. The Mac's key (`~/.ssh/id_ed25519`) has one, so it has to be
+saved in the login Keychain. `~/.ssh/config` has `UseKeychain yes`, so ssh
+then unlocks the key by itself, including after a reboot. Save it once, in
+Terminal **on the Mac's own desktop** (in person or via Screen Sharing):
+
+```bash
+ssh-add --apple-use-keychain ~/.ssh/id_ed25519
+```
+
+Running that over SSH (including VS Code Remote-SSH) doesn't work: it
+loads the key into the forwarded agent of whatever machine you connected
+from, which the backup job can't see, and can't write to the Mac's
+Keychain. If the log shows `Permission denied (publickey)` after a reboot,
+this is why.
 
 The plist is a template. `launchd/install.sh` fills in this repo's path
 and the log directory, then installs and starts the agent. One-time setup:
@@ -291,6 +320,32 @@ and the log directory, then installs and starts the agent. One-time setup:
 
 Logs are in `~/Library/Logs/WeatherLogger/`.
 
-## Future work
+## npm install rules
 
-- Replace `fake_publisher.py` with real sensor hardware.
+On both the Mac and the Pi, npm is configured so that:
+
+- no package version published less than 7 days ago gets installed
+  (`min-release-age=7`). Malicious releases tend to get caught and pulled
+  within days.
+- no package's install scripts (`preinstall`, `install`, `postinstall`)
+  run unless the package is approved in `allowScripts` in `package.json`;
+  any other package that has one fails the install
+  (`strict-allow-scripts=true`). Approve or deny a package with
+  `npm install-scripts approve` / `npm install-scripts deny`.
+
+```
+min-release-age=7
+strict-allow-scripts=true
+```
+
+On the Mac these live in `~/.npmrc`; on the Pi, in npm's global config,
+`/usr/etc/npmrc`, so they also apply under `sudo`. Both settings need npm
+11.19 or newer: older versions don't recognize them and silently install
+anything, scripts included. Node on the Mac is installed only through nvm
+(Node 24, npm 11.21), and on the Pi from NodeSource (same versions).
+
+Nothing in the dashboard's runtime dependencies has an install script:
+`better-sqlite3` ships prebuilt binaries for each platform inside the
+package. So deploys to the Pi run no scripts. When dependencies change,
+check the lockfile for new `"hasInstallScript": true` entries before
+installing.
